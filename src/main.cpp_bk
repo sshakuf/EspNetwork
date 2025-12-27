@@ -1,0 +1,163 @@
+#include "WiFi.h"
+#include <Arduino.h>
+#include <EEPROM.h>
+#include <esp_now.h>
+#include <string.h>
+
+// mac 88:56:A6:63:0A:DC
+
+#define EEPROM_SIZE 64
+#define MAC_ADDR_EEPROM_OFFSET 0 // Start position in EEPROM
+#define START_BYTE 0xAA
+
+uint8_t defaultSlaveAddress[] = {0x88, 0x56, 0xA6,
+                                 0x63, 0x0A, 0xDC}; // Replace with actual MAC
+uint8_t slaveAddress[6];
+unsigned long lastHeartbeatAck = 0;
+
+// Calculate XOR checksum
+uint8_t checksum(const uint8_t *data, int len) {
+  uint8_t cs = 0;
+  for (int i = 0; i < len; i++) {
+    cs ^= data[i];
+  }
+  return cs;
+}
+
+// Blink LED to indicate connection
+void blinkConnected() {
+  digitalWrite(8, HIGH);
+  delay(50);
+  digitalWrite(8, LOW);
+}
+
+// ESP-NOW receive callback
+void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
+  if (len >= 4 && data[0] == START_BYTE &&
+      data[len - 1] == checksum(data, len - 1)) {
+    lastHeartbeatAck = millis();
+    blinkConnected();
+
+    // if (data[1] == 0x01 && len == 5 && data[2] != 0xff) { // one byte payload
+    //   Serial.println("HARPOON_STATUS: 0x" +
+    //                  String(data[2], HEX)); // status byte
+    // }
+  } else {
+    Serial.println((const char *)data);
+  }
+}
+
+// Add peer with proper peer info structure
+esp_err_t addPeer(const uint8_t *peerAddr) {
+  esp_now_peer_info_t peerInfo = {};
+  memcpy(peerInfo.peer_addr, peerAddr, 6);
+  peerInfo.channel = 0;
+  peerInfo.encrypt = false;
+  return esp_now_add_peer(&peerInfo);
+}
+
+void sendCommand(const char *str) {
+  esp_now_send(slaveAddress, (const uint8_t *)str, strlen(str));
+}
+
+void sendCommand(uint8_t opcode) {
+  uint8_t msg[4];
+  msg[0] = 0xAA;
+  msg[1] = 0x01;
+  msg[2] = opcode;
+  msg[3] = msg[0] ^ msg[1] ^ msg[2]; // checksum
+  esp_now_send(slaveAddress, msg, sizeof(msg));
+}
+
+void saveMacToEEPROM(const uint8_t *mac) {
+  for (int i = 0; i < 6; i++) {
+    EEPROM.write(MAC_ADDR_EEPROM_OFFSET + i, mac[i]);
+  }
+  EEPROM.commit(); // Write changes to flash
+}
+
+void loadMacFromEEPROM(uint8_t *mac) {
+  for (int i = 0; i < 6; i++) {
+    mac[i] = EEPROM.read(MAC_ADDR_EEPROM_OFFSET + i);
+  }
+}
+
+void setup() {
+  pinMode(8, OUTPUT);
+  Serial.begin(115200);
+  delay(100); // Give Serial time to initialize
+
+  Serial.println("\n\n=== ESP32 Starting ===");
+
+  Serial.print("MAC Address: ");
+  Serial.println(WiFi.macAddress());
+  Serial.println("=== Setup Complete ===\n");
+
+  EEPROM.begin(EEPROM_SIZE); // Initialize EEPROM
+
+  loadMacFromEEPROM(slaveAddress);
+
+  if (slaveAddress[0] == 0xFF && slaveAddress[1] == 0xFF &&
+      slaveAddress[2] == 0xFF && slaveAddress[3] == 0xFF &&
+      slaveAddress[4] == 0xFF && slaveAddress[5] == 0xFF) {
+    // No MAC address found in EEPROM, using default.
+    saveMacToEEPROM(defaultSlaveAddress); // Uncomment to save default MAC
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+
+  if (esp_now_init() != 0) {
+    Serial.println("ESP-NOW init failed");
+    return;
+  }
+
+  // Register receive callback
+  esp_now_register_recv_cb(onDataRecv);
+
+  // Add default peer
+  if (addPeer(defaultSlaveAddress) == ESP_OK) {
+    Serial.println("Peer added successfully");
+  } else {
+    Serial.println("Failed to add peer");
+  }
+}
+
+void loop() {
+  // digitalWrite(8, HIGH);
+  // delay(1000);
+  // digitalWrite(8, LOW);
+  // delay(1000);
+
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    cmd.toUpperCase();
+    if (cmd == "OPEN" || cmd == "1") {
+      sendCommand(1);
+    } else if (cmd.startsWith("PEER ")) {
+      String macStr = cmd.substring(5);
+      if (macStr.length() == 12) {
+        uint8_t tempAddress[6];
+        Serial.print("Setting new peer MAC: ");
+        for (int i = 0; i < 6; ++i) {
+          tempAddress[i] = (uint8_t)strtoul(
+              macStr.substring(i * 2, i * 2 + 2).c_str(), nullptr, 16);
+          Serial.print(tempAddress[i], HEX);
+          Serial.print(":");
+        }
+        Serial.println();
+        esp_now_del_peer(slaveAddress);
+        memcpy(slaveAddress, tempAddress, sizeof(slaveAddress));
+        saveMacToEEPROM(slaveAddress);
+        addPeer(slaveAddress);
+      }
+    } else {
+      sendCommand(cmd.c_str());
+    }
+  }
+
+  // Serial.println(WiFi.macAddress());
+  // delay(1000);
+  //  put your main code here, to run repeatedly:
+}
