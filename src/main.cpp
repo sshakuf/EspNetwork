@@ -8,7 +8,13 @@
 #define BUTTON_HOLD_SHORT 100  // 0.1 second in milliseconds
 #define BUTTON_HOLD_LONG 3000   // 3 seconds in milliseconds
 
+
+#define TEST_OPCODE 0x22
+
+
 // uint8_t defaultSlaveAddress[] = {0x88, 0x56, 0xA6, 0x63, 0x0A, 0xDC};
+// uint8_t defaultSlaveAddress[] = {0x88, 0x56, 0xA6, 0x63, 0x14, 0x10};
+
 uint8_t defaultSlaveAddress[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 unsigned long lastHeartbeatAck = 0;
 
@@ -29,22 +35,19 @@ void blinkConnected() {
 }
 
 // ESP-NOW receive callback
-void onDataRecv(const uint8_t *mac, const uint8_t *data, int len) {
+void onDataRecv(const uint8_t *mac, const Message* msg) {
   blinkConnected();
 
   // Handle other messages
-  if (len >= 4 && data[0] == START_BYTE &&
-      data[len - 1] == ComManager::checksum(data, len - 1)) {
-    lastHeartbeatAck = millis();
-    blinkConnected();
-
-    if (data[1] == 0x01 && len == 5 && data[2] != 0xff) {
-      Serial.println("HARPOON_STATUS: 0x" + String(data[2], HEX));
-    }
-  } else {
-    Serial.println((const char *)data);
-    blinkConnected();
+  if (msg->opcode == TEST_OPCODE) {
+    String msgPayload = String((char *)msg->payload);
+    Serial.print("TEST_OPCODE message received: ");
+      Serial.println(msgPayload);
   }
+      //  else {
+  //   Serial.println((const char *)data);
+  //   blinkConnected();
+  // }
 }
 
 void setup() {
@@ -102,7 +105,7 @@ void checkButton() {
       shortHoldDetected = true;
       Serial.println("Button held for short press!");
       Serial.println("Sending test message...");
-      if (comManager.sendString("test") == ESP_OK) {
+      if (comManager.sendCommand(TEST_OPCODE, (const uint8_t *)"test", 4) == ESP_OK) {
         Serial.println("Test message sent successfully");
         blinkConnected();
       } else {
@@ -166,7 +169,8 @@ void loop() {
         }
       }
     } else {
-      comManager.sendString(cmd.c_str());
+      comManager.sendCommand(TEST_OPCODE, (const uint8_t *)cmd.c_str(), cmd.length());
+      // comManager.sendString_testing(cmd.c_str());
     }
   }
 }
