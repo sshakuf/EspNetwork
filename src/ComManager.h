@@ -5,6 +5,9 @@
 #include <EEPROM.h>
 #include <esp_now.h>
 
+#define RETRY_TIMEOUT 100        // 10ms timeout for ACK
+#define MAX_RETRY_COUNT 5       // Maximum retry attempts
+
 #define START_BYTE 0xAA
 #define MIRROR_START_BYTE 0xBB
 #define MAC_BROADCAST_OPCODE 0xFE
@@ -38,7 +41,10 @@ public:
   // Send command with opcode
   esp_err_t sendCommand(uint8_t opcode, const uint8_t* data = nullptr, size_t dataLen = 0);
 
-    // Broadcast MAC address to all devices
+  // Must be called from main loop
+  void loop();
+
+  // Broadcast MAC address to all devices
   esp_err_t broadcastMAC();
 
   // Peer management
@@ -75,12 +81,30 @@ protected:
 
 
 private:
+  enum RetryState {
+    RETRY_IDLE,           // No message pending
+    RETRY_WAITING_ACK,    // Waiting for ACK
+    RETRY_FAILED          // Max retries reached
+  };
+
+  struct {
+    Message msg;                  // Message to retry
+    uint16_t messageIndex;        // Index of message waiting for ACK
+    unsigned long sendTime;       // Timestamp when message was sent
+    uint8_t retryCount;          // Current retry attempt count
+    RetryState state;            // Current retry state
+  } retryBuffer;
+
   uint8_t defaultPeerAddress[6];
   uint8_t currentPeerAddress[6];
   bool isInitialized;
   uint16_t messageIndex;
 
   esp_err_t addPeerInternal(const uint8_t *peerAddr);
+  
+  void resetRetryState();
+  void startRetryTimer(const Message& msg);
+  bool isWaitingForAck(uint16_t ackIndex);
 };
 
 #endif // COMMANAGER_H

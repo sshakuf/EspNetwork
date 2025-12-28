@@ -13,6 +13,9 @@ ComManager::ComManager() : isInitialized(false), messageIndex(0) {
   // Initialize with zeros
   memset(defaultPeerAddress, 0, 6);
   memset(currentPeerAddress, 0, 6);
+  
+  // Initialize retry buffer
+  resetRetryState();
 }
 
 void ComManager::PrintMac(const uint8_t * mac)
@@ -46,6 +49,14 @@ void ComManager::onDataRecv(const uint8_t *mac, const uint8_t *data, int len)
       if (msg->startByte == ACK_BYTE) {
         Serial.print("ACK received for message index: ");
         Serial.println(msg->index);
+        
+        // Check if this ACK is for a message we're waiting for
+        if (theComManager->isWaitingForAck(msg->index)) {
+          //Serial.print("ACK received for message ");
+          //Serial.println(msg->index);
+          theComManager->resetRetryState();
+        }
+        
         // Don't send ACK for ACK messages, and don't call user callback
         return;
       }
@@ -177,6 +188,14 @@ esp_err_t ComManager::sendMirrorMessage(const char *buffer) {
 }
 
 esp_err_t ComManager::sendCommand(uint8_t opcode, const uint8_t* data, size_t dataLen) {
+  // Check if currently waiting for ACK - cancel retry if new message takes priority
+  if (retryBuffer.state == RETRY_WAITING_ACK) {
+    Serial.print("Cancelling retry for message ");
+    Serial.print(retryBuffer.messageIndex);
+    Serial.println(", new message takes priority");
+    resetRetryState();
+  }
+  
   Message msg;
   
   // Populate message fields
@@ -200,7 +219,14 @@ esp_err_t ComManager::sendCommand(uint8_t opcode, const uint8_t* data, size_t da
   uint8_t* msgBytes = (uint8_t*)&msg;
   msg.crc = checksum(msgBytes, sizeof(Message) - 1);
   
-  return send((const uint8_t*)&msg, sizeof(Message));
+  esp_err_t result = send((const uint8_t*)&msg, sizeof(Message));
+  
+  // Start retry timer if send was successful
+  if (result == ESP_OK) {
+    startRetryTimer(msg);
+  }
+  
+  return result;
 }
 
 esp_err_t ComManager::sendAck(uint16_t messageIndex, const uint8_t *peerAddr) {
@@ -361,4 +387,63 @@ uint8_t ComManager::checksum(const uint8_t *data, int len) {
     crc ^= data[i];
   }
   return crc;
+}
+
+// Retry mechanism helper methods
+void ComManager::resetRetryState() {
+  retryBuffer.state = RETRY_IDLE;
+  retryBuffer.retryCount = 0;
+  retryBuffer.messageIndex = 0;
+}
+
+void ComManager::startRetryTimer(const Message& msg) {
+  retryBuffer.msg = msg;
+  retryBuffer.messageIndex = msg.index;
+  retryBuffer.sendTime = millis();
+  retryBuffer.retryCount = 0;
+  retryBuffer.state = RETRY_WAITING_ACK;
+}
+
+bool ComManager::isWaitingForAck(uint16_t ackIndex) {
+  return (retryBuffer.state == RETRY_WAITING_ACK) && (retryBuffer.messageIndex == ackIndex);
+}
+
+void ComManager::loop() {
+  // Check if we're waiting for an ACK
+  if (retryBuffer.state != RETRY_WAITING_ACK) {
+    return; // Nothing to do
+  }
+  
+  // Calculate elapsed time
+  unsigned long elapsed = millis() - retryBuffer.sendTime;
+  
+  // Check if timeout has expired
+  if (elapsed < RETRY_TIMEOUT) {
+    return; // Still waiting
+  }
+  
+  // Timeout expired - check if we should retry
+  if (retryBuffer.retryCount < MAX_RETRY_COUNT) {
+    // Increment retry count
+    retryBuffer.retryCount++;
+    
+    Serial.print("Retry attempt ");
+    Serial.print(retryBuffer.retryCount);
+    Serial.print(" for message ");
+    Serial.println(retryBuffer.messageIndex);
+    
+    // Resend the message
+    send((const uint8_t*)&retryBuffer.msg, sizeof(Message));
+    
+    // Update send time
+    retryBuffer.sendTime = millis();
+  } else {
+    // Max retries reached
+    Serial.print("Max retries reached for message ");
+    Serial.print(retryBuffer.messageIndex);
+    Serial.println(", giving up");
+    
+    retryBuffer.state = RETRY_FAILED;
+    resetRetryState();
+  }
 }

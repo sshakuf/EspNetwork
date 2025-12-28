@@ -42,7 +42,9 @@ void onDataRecv(const uint8_t *mac, const Message* msg) {
   if (msg->opcode == TEST_OPCODE) {
     String msgPayload = String((char *)msg->payload);
     Serial.print("TEST_OPCODE message received: ");
-      Serial.println(msgPayload);
+      Serial.print(msgPayload);
+      Serial.println(" Index:" + String(msg->index));
+
   }
       //  else {
   //   Serial.println((const char *)data);
@@ -119,6 +121,8 @@ void checkButton() {
 }
 
 void loop() {
+  comManager.loop();
+  
   checkButton();
 
   if (Serial.available()) {
